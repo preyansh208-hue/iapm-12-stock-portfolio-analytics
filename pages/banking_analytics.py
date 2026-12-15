@@ -5,7 +5,15 @@ import pandas as pd
 import streamlit as st
 
 from modules.banking_data import load_banking_data, PERCENT_COLUMNS
+import matplotlib.pyplot as plt
 
+from sklearn.metrics import roc_curve
+from sklearn.tree import plot_tree
+
+from modules.banking_ml import (
+    run_profitability_models,
+    classification_metrics,
+)
 
 # ============================================================
 # 1. LOAD AND VALIDATE BANKING DATA
@@ -207,13 +215,14 @@ def display_table(frame, columns):
 # 4. NAVIGATION TABS
 # ============================================================
 
-tab1, tab2, tab3, tab4, tab5, tab6 = st.tabs([
+tab1, tab2, tab3, tab4, tab5, tab6, tab7 = st.tabs([
     "Executive Overview",
     "Growth & Profitability",
     "Asset Quality & Liquidity",
     "Market & Conduct",
     "Peer Benchmarking",
     "Data Quality & Export",
+    "ML & Profitability Prediction",
 ])
 
 
@@ -1250,3 +1259,978 @@ with tab6:
 # ============================================================
 # END OF BANKING ANALYTICS DASHBOARD
 # ============================================================
+# ============================================================
+# TAB 7: MACHINE LEARNING & PROFITABILITY CLASSIFICATION
+# ============================================================
+
+with tab7:
+
+    st.header(
+        "Machine Learning & Profitability Prediction"
+    )
+
+    st.write(
+        "This section classifies bank-year observations into "
+        "above-average and at/below-average profitability groups "
+        "using Logistic Regression, Decision Tree and Random Forest."
+    )
+
+    st.info(
+        "The analysis uses the full cleaned banking dataset, "
+        "independently of the bank and fiscal-year filters above. "
+        "The two other profitability ratios and all other eligible "
+        "numeric financial indicators are included as predictors. "
+        "Bank is used for group-wise validation, not as a predictor."
+    )
+
+    # --------------------------------------------------------
+    # A. SELECT THE DEPENDENT VARIABLE
+    # --------------------------------------------------------
+
+    ml_target = st.selectbox(
+        "Select dependent variable",
+        [
+            "ROA (%)",
+            "ROE (%)",
+            "NIM (%)",
+        ],
+        key="bank_ml_target"
+    )
+
+    target_descriptions = {
+
+        "ROA (%)": (
+            "ROA Class = 1 when ROA is strictly above its overall "
+            "sample mean; otherwise ROA Class = 0. "
+            "Independent variables include ROE, NIM and all other "
+            "eligible banking indicators."
+        ),
+
+        "ROE (%)": (
+            "ROE Class = 1 when ROE is strictly above its overall "
+            "sample mean; otherwise ROE Class = 0. "
+            "Independent variables include ROA, NIM and all other "
+            "eligible banking indicators."
+        ),
+
+        "NIM (%)": (
+            "NIM Class = 1 when NIM is strictly above its overall "
+            "sample mean; otherwise NIM Class = 0. "
+            "Independent variables include ROA, ROE and all other "
+            "eligible banking indicators."
+        ),
+
+    }
+
+    st.markdown(
+        f"**Target construction:** {target_descriptions[ml_target]}"
+    )
+
+    st.caption(
+        "The mean is calculated using all available observations "
+        "for the selected target after percentage-unit standardisation. "
+        "Values equal to the mean are coded as 0."
+    )
+
+    # --------------------------------------------------------
+    # B. RUN THE MODEL
+    # --------------------------------------------------------
+
+    result_key = (
+        f"bank_ml_result_{ml_target}"
+    )
+
+    run_ml = st.button(
+        f"Run {ml_target} Classification",
+        type="primary",
+        key="run_bank_profitability_ml"
+    )
+
+    if run_ml:
+
+        try:
+
+            with st.spinner(
+                "Preparing the data, checking class imbalance, "
+                "training models and performing cross-validation..."
+            ):
+
+                new_result = run_profitability_models(
+                    data=data,
+                    target=ml_target,
+                    random_state=42,
+                    test_size=0.25,
+                    imbalance_threshold=1.50,
+                )
+
+            st.session_state[result_key] = new_result
+
+            st.success(
+                f"{ml_target} classification completed successfully."
+            )
+
+        except Exception as error:
+
+            st.error(
+                f"Machine-learning analysis could not be completed: {error}"
+            )
+
+            st.stop()
+
+    ml_result = st.session_state.get(
+        result_key
+    )
+
+    if ml_result is None:
+
+        st.info(
+            "Select the dependent variable and click "
+            "**Run Classification** to start the analysis."
+        )
+
+    else:
+
+        comparison = ml_result[
+            "results_table"
+        ].copy()
+
+        # ----------------------------------------------------
+        # 1. MODEL SETUP
+        # ----------------------------------------------------
+
+        st.divider()
+
+        st.subheader(
+            "1. Model Setup and Target Construction"
+        )
+
+        k1, k2, k3, k4 = st.columns(4)
+
+        k1.metric(
+            "Valid Bank-Year Records",
+            f"{ml_result['n_observations']:,}"
+        )
+
+        k2.metric(
+            "Independent Variables",
+            len(ml_result["features"])
+        )
+
+        k3.metric(
+            "Training Observations",
+            ml_result["train_rows"]
+        )
+
+        k4.metric(
+            "Test Observations",
+            ml_result["test_rows"]
+        )
+
+        st.metric(
+            f"Average {ml_target}",
+            f"{ml_result['mean_cutoff'] * 100:.4f}%"
+        )
+
+        st.caption(
+            "Class 0 = at or below the average. "
+            "Class 1 = strictly above the average."
+        )
+
+        st.markdown(
+            "**Bank-wise training and testing split**"
+        )
+
+        st.write(
+            "Training banks: "
+            + ", ".join(ml_result["train_banks"])
+        )
+
+        st.write(
+            "Held-out test banks: "
+            + ", ".join(ml_result["test_banks"])
+        )
+
+        with st.expander(
+            "View all independent variables",
+            expanded=False
+        ):
+
+            feature_table = pd.DataFrame({
+                "Independent Variable": ml_result["features"]
+            })
+
+            st.dataframe(
+                feature_table,
+                use_container_width=True,
+                hide_index=True
+            )
+
+        st.markdown(
+            "**Interpretation:** The model includes the two other "
+            "profitability ratios and the remaining available numeric "
+            "financial indicators. The selected target and Group "
+            "identifier are excluded. Bank is used to keep complete "
+            "banks separate between training and test sets."
+        )
+
+        st.divider()
+
+        # ----------------------------------------------------
+        # 2. CLASS DISTRIBUTION AND SMOTE
+        # ----------------------------------------------------
+
+        st.subheader(
+            "2. Class Distribution — Before and After SMOTE"
+        )
+
+        balance = ml_result[
+            "class_balance"
+        ].copy()
+
+        st.dataframe(
+            balance,
+            use_container_width=True,
+            hide_index=True
+        )
+
+        balance_chart = balance.set_index(
+            "Meaning"
+        )[
+            [
+                "Training before SMOTE",
+                "Training after SMOTE",
+            ]
+        ]
+
+        st.bar_chart(
+            balance_chart,
+            height=300
+        )
+
+        if ml_result["smote_applied"]:
+
+            st.success(
+                "SMOTE was applied because the training "
+                "majority/minority ratio was "
+                f"{ml_result['imbalance_ratio']:.2f}:1, "
+                "which meets the 1.50:1 imbalance rule."
+            )
+
+            st.caption(
+                f"SMOTE neighbours used: "
+                f"{ml_result['smote_k_neighbors']}"
+            )
+
+        else:
+
+            st.info(
+                "SMOTE was not required because the training "
+                "class distribution was reasonably balanced. "
+                f"Observed majority/minority ratio: "
+                f"{ml_result['imbalance_ratio']:.2f}:1."
+            )
+
+        st.markdown(
+            "**Interpretation:** The table compares the full "
+            "dataset and training sample before and after balancing. "
+            "SMOTE creates synthetic observations only in training "
+            "data. The test data retain their original class distribution."
+        )
+
+        if ml_result["smote_applied"]:
+
+            smote_comparison = comparison.pivot(
+                index="Model",
+                columns="Training data",
+                values="F1 Score"
+            )
+
+            smote_auc_comparison = comparison.pivot(
+                index="Model",
+                columns="Training data",
+                values="ROC-AUC"
+            )
+
+            c1, c2 = st.columns(2)
+
+            with c1:
+
+                st.markdown(
+                    "**F1 Score: Original vs SMOTE**"
+                )
+
+                st.bar_chart(
+                    smote_comparison,
+                    height=300
+                )
+
+            with c2:
+
+                st.markdown(
+                    "**ROC-AUC: Original vs SMOTE**"
+                )
+
+                st.bar_chart(
+                    smote_auc_comparison,
+                    height=300
+                )
+
+            st.markdown(
+                "**Interpretation:** Compare the original and SMOTE "
+                "results for each algorithm. Resampling is beneficial "
+                "only when it improves the required classification "
+                "performance on the untouched test sample."
+            )
+
+        st.divider()
+
+        # ----------------------------------------------------
+        # 3. MODEL COMPARISON TABLE
+        # ----------------------------------------------------
+
+        st.subheader(
+            "3. Comparative Model Performance"
+        )
+
+        comparison_columns = [
+            "Model",
+            "Training data",
+            "Accuracy",
+            "Sensitivity",
+            "Specificity",
+            "False Positive Rate",
+            "Precision",
+            "F1 Score",
+            "ROC-AUC",
+            "Train ROC-AUC",
+            "CV ROC-AUC (Mean)",
+            "Train-Test AUC Gap",
+            "Train-CV AUC Gap",
+            "Overfitting flag",
+        ]
+
+        comparison_display = comparison[
+            comparison_columns
+        ].copy()
+
+        metric_formats = {
+
+            "Accuracy": "{:.3f}",
+
+            "Sensitivity": "{:.3f}",
+
+            "Specificity": "{:.3f}",
+
+            "False Positive Rate": "{:.3f}",
+
+            "Precision": "{:.3f}",
+
+            "F1 Score": "{:.3f}",
+
+            "ROC-AUC": "{:.3f}",
+
+            "Train ROC-AUC": "{:.3f}",
+
+            "CV ROC-AUC (Mean)": "{:.3f}",
+
+            "Train-Test AUC Gap": "{:.3f}",
+
+            "Train-CV AUC Gap": "{:.3f}",
+
+        }
+
+        st.dataframe(
+            comparison_display.style.format(
+                metric_formats,
+                na_rep="NA"
+            ),
+            use_container_width=True,
+            hide_index=True
+        )
+
+        best_auc = comparison.loc[
+            comparison["ROC-AUC"].idxmax()
+        ]
+
+        best_f1 = comparison.loc[
+            comparison["F1 Score"].idxmax()
+        ]
+
+        st.markdown(
+            f"**Interpretation:** The highest test ROC-AUC is "
+            f"achieved by {best_auc['Model']} using "
+            f"{best_auc['Training data']} data "
+            f"(AUC = {best_auc['ROC-AUC']:.3f}). "
+            f"The highest test F1 score is achieved by "
+            f"{best_f1['Model']} using "
+            f"{best_f1['Training data']} data "
+            f"(F1 = {best_f1['F1 Score']:.3f}). "
+            "Model selection should also consider sensitivity "
+            "and false-positive rate."
+        )
+
+        st.divider()
+
+        # ----------------------------------------------------
+        # 4. COMPARATIVE ROC CURVE
+        # ----------------------------------------------------
+
+        st.subheader(
+            "4. Comparative ROC Curve"
+        )
+
+        fig, ax = plt.subplots(
+            figsize=(10, 6)
+        )
+
+        y_test = ml_result["y_test"]
+
+        for model_key, probabilities in (
+            ml_result["test_probabilities"].items()
+        ):
+
+            fpr_values, tpr_values, _ = roc_curve(
+                y_test,
+                probabilities
+            )
+
+            variant_name, model_name = (
+                model_key.split(" | ", 1)
+            )
+
+            matching_row = comparison.loc[
+                (comparison["Model"] == model_name)
+                & (
+                    comparison["Training data"]
+                    == variant_name
+                )
+            ]
+
+            auc_value = float(
+                matching_row.iloc[0]["ROC-AUC"]
+            )
+
+            ax.plot(
+                fpr_values,
+                tpr_values,
+                linewidth=2,
+                label=(
+                    f"{variant_name} | {model_name} "
+                    f"(AUC = {auc_value:.3f})"
+                )
+            )
+
+        ax.plot(
+            [0, 1],
+            [0, 1],
+            linestyle="--",
+            linewidth=1,
+            label="No-skill reference"
+        )
+
+        ax.set_title(
+            f"Comparative ROC Curves — {ml_target}"
+        )
+
+        ax.set_xlabel(
+            "False Positive Rate"
+        )
+
+        ax.set_ylabel(
+            "Sensitivity / True Positive Rate"
+        )
+
+        ax.set_xlim(0, 1)
+        ax.set_ylim(0, 1.02)
+
+        ax.grid(alpha=0.25)
+
+        ax.legend(
+            loc="lower right",
+            fontsize=8
+        )
+
+        fig.tight_layout()
+
+        st.pyplot(
+            fig,
+            use_container_width=True
+        )
+
+        plt.close(fig)
+
+        st.markdown(
+            "**Interpretation:** A ROC curve closer to the upper-left "
+            "corner indicates a better trade-off between sensitivity "
+            "and false-positive rate. A higher AUC indicates stronger "
+            "discrimination across classification thresholds."
+        )
+
+        st.divider()
+
+        # ----------------------------------------------------
+        # 5. TEST DATA PROBABILITY PREDICTION
+        # ----------------------------------------------------
+
+        st.subheader(
+            "5. Test-Data Probability Prediction"
+        )
+
+        model_keys = list(
+            ml_result["test_probabilities"].keys()
+        )
+
+        # Use the highest test AUC model as the default selection.
+        best_model_key = (
+            f"{best_auc['Training data']} | "
+            f"{best_auc['Model']}"
+        )
+
+        default_model_index = (
+            model_keys.index(best_model_key)
+        )
+
+        selected_model_key = st.selectbox(
+            "Select model",
+            model_keys,
+            index=default_model_index,
+            key=f"bank_ml_selected_model_{ml_target}"
+        )
+
+        threshold = st.slider(
+            "Classification probability threshold",
+            min_value=0.05,
+            max_value=0.95,
+            value=0.50,
+            step=0.05,
+            key=f"bank_ml_threshold_{ml_target}"
+        )
+
+        selected_probabilities = ml_result[
+            "test_probabilities"
+        ][selected_model_key]
+
+        selected_metrics = classification_metrics(
+            ml_result["y_test"],
+            selected_probabilities,
+            threshold=threshold
+        )
+
+        st.caption(
+            f"Class 1 is assigned when predicted probability "
+            f"is at least {threshold:.2f}; otherwise Class 0."
+        )
+
+        metric_rows = [
+            ("Accuracy", selected_metrics["Accuracy"]),
+            ("Sensitivity", selected_metrics["Sensitivity"]),
+            ("Specificity", selected_metrics["Specificity"]),
+            (
+                "False Positive Rate",
+                selected_metrics["False Positive Rate"]
+            ),
+            ("Precision", selected_metrics["Precision"]),
+            ("F1 Score", selected_metrics["F1 Score"]),
+            ("ROC-AUC", selected_metrics["ROC-AUC"]),
+        ]
+
+        metric_columns = st.columns(4)
+
+        for index, (label, value) in enumerate(metric_rows):
+
+            metric_columns[index % 4].metric(
+                label,
+                (
+                    f"{value:.3f}"
+                    if pd.notna(value)
+                    else "NA"
+                )
+            )
+
+        confusion = pd.DataFrame(
+
+            [
+                [
+                    selected_metrics["TN"],
+                    selected_metrics["FP"],
+                ],
+
+                [
+                    selected_metrics["FN"],
+                    selected_metrics["TP"],
+                ],
+
+            ],
+
+            index=[
+                "Actual 0: At/below mean",
+                "Actual 1: Above mean",
+            ],
+
+            columns=[
+                "Predicted 0",
+                "Predicted 1",
+            ],
+
+        )
+
+        st.markdown(
+            "**Confusion Matrix**"
+        )
+
+        st.dataframe(
+            confusion,
+            use_container_width=True
+        )
+
+        st.markdown(
+            f"**Interpretation:** At the selected threshold of "
+            f"{threshold:.2f}, sensitivity is "
+            f"{selected_metrics['Sensitivity']:.1%}, specificity is "
+            f"{selected_metrics['Specificity']:.1%}, and the false-positive "
+            f"rate is {selected_metrics['False Positive Rate']:.1%}. "
+            "Reducing the threshold generally increases sensitivity, "
+            "but may also increase false positives."
+        )
+
+        # ----------------------------------------------------
+        # TEST SET PROBABILITIES
+        # ----------------------------------------------------
+
+        prediction_output = ml_result[
+            "prediction_table"
+        ].copy()
+
+        probability_column = (
+            "Probability: "
+            + selected_model_key.replace(" | ", " — ")
+        )
+
+        prediction_output["Actual target value (%)"] = (
+            prediction_output[f"Actual {ml_target}"] * 100
+        )
+
+        prediction_output["Selected model"] = (
+            selected_model_key
+        )
+
+        prediction_output["Predicted probability of Class 1"] = (
+            prediction_output[probability_column]
+        )
+
+        prediction_output["Predicted class"] = (
+            prediction_output[
+                "Predicted probability of Class 1"
+            ] >= threshold
+        ).astype(int)
+
+        prediction_output["Correct classification"] = (
+            prediction_output["Predicted class"]
+            == prediction_output["Actual class"]
+        )
+
+        output_columns = [
+            "Bank",
+            "Fiscal Year",
+            "Actual target value (%)",
+            "Actual class",
+            "Selected model",
+            "Predicted probability of Class 1",
+            "Predicted class",
+            "Correct classification",
+        ]
+
+        prediction_output = prediction_output[
+            [
+                col for col in output_columns
+                if col in prediction_output.columns
+            ]
+        ].copy()
+
+        st.markdown(
+            "**Individual test observations and predicted probabilities**"
+        )
+
+        st.dataframe(
+            prediction_output.style.format({
+
+                "Actual target value (%)": "{:.4f}%",
+
+                "Predicted probability of Class 1": "{:.4f}",
+
+            }, na_rep="NA"),
+
+            use_container_width=True,
+
+            hide_index=True,
+
+            height=400
+        )
+
+        prediction_csv = (
+            prediction_output
+            .to_csv(index=False)
+            .encode("utf-8-sig")
+        )
+
+        st.download_button(
+            "Download Test-Data Probability Predictions",
+            data=prediction_csv,
+            file_name=(
+                f"{ml_target.replace(' ', '_')}"
+                .replace("(", "")
+                .replace(")", "")
+                .replace("%", "pct")
+                + "_test_probabilities.csv"
+            ),
+            mime="text/csv",
+            key=f"download_bank_ml_{ml_target}",
+            use_container_width=True
+        )
+
+        st.divider()
+
+        # ----------------------------------------------------
+        # 6. DECISION TREE VISUALISATION
+        # ----------------------------------------------------
+
+        st.subheader(
+            "6. Decision Tree Visualisation"
+        )
+
+        tree_variants = list(
+            ml_result["decision_tree_pipelines"].keys()
+        )
+
+        selected_tree_variant = st.selectbox(
+            "Decision Tree version",
+            tree_variants,
+            key=f"bank_ml_tree_variant_{ml_target}"
+        )
+
+        tree_pipeline = ml_result[
+            "decision_tree_pipelines"
+        ][selected_tree_variant]
+
+        tree_estimator = (
+            tree_pipeline.named_steps["classifier"]
+        )
+
+        fig, ax = plt.subplots(
+            figsize=(22, 10)
+        )
+
+        plot_tree(
+            tree_estimator,
+
+            feature_names=ml_result["features"],
+
+            class_names=[
+                "At/below mean",
+                "Above mean",
+            ],
+
+            filled=True,
+
+            rounded=True,
+
+            impurity=True,
+
+            proportion=True,
+
+            max_depth=3,
+
+            fontsize=7,
+
+            ax=ax
+        )
+
+        ax.set_title(
+            f"Decision Tree — {ml_target} "
+            f"({selected_tree_variant})"
+        )
+
+        fig.tight_layout()
+
+        st.pyplot(
+            fig,
+            use_container_width=True
+        )
+
+        plt.close(fig)
+
+        st.caption(
+            "The tree is limited to a maximum displayed depth of three "
+            "for readability. Split thresholds are on the standardised "
+            "feature scale used by the model pipeline."
+        )
+
+        st.markdown(
+            "**Interpretation:** Each node represents a decision rule "
+            "based on one financial indicator. The branches divide "
+            "observations into profitability classes. Terminal nodes "
+            "show the predicted class distribution."
+        )
+
+        st.divider()
+
+        # ----------------------------------------------------
+        # 7. RANDOM FOREST FEATURE IMPORTANCE
+        # ----------------------------------------------------
+
+        st.subheader(
+            "7. Random Forest — Most Important Features"
+        )
+
+        rf_variants = list(
+            ml_result["feature_importances"].keys()
+        )
+
+        selected_rf_variant = st.selectbox(
+            "Random Forest version",
+            rf_variants,
+            key=f"bank_ml_rf_variant_{ml_target}"
+        )
+
+        rf_importance = ml_result[
+            "feature_importances"
+        ][selected_rf_variant].copy()
+
+        top_n = st.slider(
+            "Number of features to display",
+            min_value=5,
+            max_value=min(20, len(rf_importance)),
+            value=min(12, len(rf_importance)),
+            key=f"bank_ml_rf_topn_{ml_target}"
+        )
+
+        top_features = rf_importance.head(
+            top_n
+        ).copy()
+
+        st.bar_chart(
+            top_features.set_index("Feature")["Importance"],
+            height=420
+        )
+
+        st.dataframe(
+            top_features.style.format({
+                "Importance": "{:.4f}"
+            }),
+            use_container_width=True,
+            hide_index=True
+        )
+
+        if not top_features.empty:
+
+            first_feature = top_features.iloc[0]
+
+            st.markdown(
+                f"**Interpretation:** The most important feature "
+                f"in this Random Forest is **{first_feature['Feature']}**, "
+                f"with an impurity-based importance of "
+                f"{first_feature['Importance']:.4f}. "
+                "Feature importance indicates contribution to tree splits; "
+                "it does not establish causality or the direction of influence."
+            )
+
+        st.divider()
+
+        # ----------------------------------------------------
+        # 8. CROSS-VALIDATION AND OVERFITTING
+        # ----------------------------------------------------
+
+        st.subheader(
+            "8. Cross-Validation and Overfitting Diagnostics"
+        )
+
+        cv_table = ml_result[
+            "cv_table"
+        ].copy()
+
+        cv_formats = {
+
+            "CV Accuracy (Mean)": "{:.3f}",
+
+            "CV Precision (Mean)": "{:.3f}",
+
+            "CV Sensitivity (Mean)": "{:.3f}",
+
+            "CV F1 (Mean)": "{:.3f}",
+
+            "CV ROC-AUC (Mean)": "{:.3f}",
+
+            "CV ROC-AUC (SD)": "{:.3f}",
+
+        }
+
+        st.dataframe(
+            cv_table.style.format(
+                cv_formats,
+                na_rep="NA"
+            ),
+            use_container_width=True,
+            hide_index=True
+        )
+
+        review_rows = comparison.loc[
+            comparison["Overfitting flag"] == "Review"
+        ]
+
+        if not review_rows.empty:
+
+            st.warning(
+                f"{len(review_rows)} model version(s) show a "
+                "training-to-test or training-to-cross-validation "
+                "ROC-AUC gap above 0.15. Review model complexity, "
+                "feature redundancy and stability before drawing conclusions."
+            )
+
+            st.dataframe(
+                review_rows[
+                    [
+                        "Model",
+                        "Training data",
+                        "Train ROC-AUC",
+                        "ROC-AUC",
+                        "CV ROC-AUC (Mean)",
+                        "Train-Test AUC Gap",
+                        "Train-CV AUC Gap",
+                    ]
+                ],
+                use_container_width=True,
+                hide_index=True
+            )
+
+        else:
+
+            st.success(
+                "No model exceeded the configured 0.15 "
+                "train-to-test or train-to-CV ROC-AUC gap."
+            )
+
+        st.markdown(
+            "**Interpretation:** Cross-validation evaluates model "
+            "stability across different groups of banks. A large "
+            "training-to-test or training-to-validation gap is a warning "
+            "that the model may be overfitting. A small gap does not "
+            "guarantee that the model will generalise to future years."
+        )
+
+        st.divider()
+
+        st.warning(
+            "Research limitation: this dataset has 120 bank-year "
+            "observations and only 12 banks. The classification labels "
+            "are based on full-sample averages, and the predictors are "
+            "contemporaneous financial indicators. Some variables are "
+            "mechanically related to ROA, ROE or NIM. Therefore, high "
+            "test scores should not be interpreted as proof of future "
+            "forecasting accuracy or causal relationships."
+        )
+
+        st.caption(
+            "The test set contains complete banks not included in "
+            "training. This bank-wise validation is more conservative "
+            "than randomly splitting individual bank-year rows."
+        )

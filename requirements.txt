@@ -9,3 +9,5 @@ openpyxl
 yfinance
 statsmodels
 arch
+scikit-learn
+imbalanced-learn
